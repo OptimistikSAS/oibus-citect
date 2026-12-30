@@ -18,7 +18,11 @@ const MAX_TIMER_DELAY = 2_147_483_647;
 export interface CitectClientInfo {
   ctApiPath: string;
   ctApiVersion: string;
+  architecture: CitectArchitecture;
 }
+
+/** Architecture of a CtApi.dll, and of the helper that can load it */
+export type CitectArchitecture = 'x64' | 'x86';
 
 export type RawSample = [timestamp: string, value: number | null, quality: number];
 export type RawAlarmState = [timestamp: string, value: number, comment?: string];
@@ -48,14 +52,57 @@ export interface CitectResponse {
   rows?: Array<Array<string | null>>;
 }
 
-// Only an x64 helper is shipped: Node.js has no 32-bit Windows release since v23, and Windows on ARM (arm64) is
-// not supported.
-const ARCH_FOLDERS: Partial<Record<NodeJS.Architecture, string>> = {
-  x64: 'win-x64'
-};
+const CT_API_DLL = 'CtApi.dll';
+/** Machine types of the PE header of a DLL */
+const PE_MACHINES: Record<number, CitectArchitecture> = { 0x8664: 'x64', 0x14c: 'x86' };
+
+/** The architecture of a DLL, from its PE header; `null` when it cannot be read or is another one */
+function readDllArchitecture(filePath: string): CitectArchitecture | null {
+  let file: number | undefined;
+  try {
+    file = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(64);
+    if (fs.readSync(file, header, 0, header.length, 0) < header.length || header.toString('latin1', 0, 2) !== 'MZ') {
+      return null;
+    }
+    const peHeader = Buffer.alloc(6);
+    fs.readSync(file, peHeader, 0, peHeader.length, header.readUInt32LE(0x3c));
+    return peHeader.toString('latin1', 0, 4) === 'PE\0\0' ? (PE_MACHINES[peHeader.readUInt16LE(4)] ?? null) : null;
+  } catch {
+    return null;
+  } finally {
+    if (file !== undefined) {
+      fs.closeSync(file);
+    }
+  }
+}
 
 /**
- * Resolves the bundled OIBusCitectWindows helper binary for the current architecture. Overridable via
+ * The architecture of the CtApi.dll to load, which the helper must have too. Without directory, it is the one of the first
+ * CtApi.dll found where Windows looks for it. x64 when there is none: the helper then tells what is wrong.
+ *
+ * Exported for this package's own tests — not part of the public API.
+ */
+export function resolveArchitecture(ctApiDirectory?: string): CitectArchitecture {
+  if (ctApiDirectory) {
+    return readDllArchitecture(path.join(ctApiDirectory, CT_API_DLL)) ?? 'x64';
+  }
+  const windows = process.env.SystemRoot || 'C:\\Windows';
+  // A 32-bit process gets SysWOW64 when it looks for a DLL in System32
+  const directories = [path.join(windows, 'System32'), path.join(windows, 'SysWOW64'), windows];
+  for (const entry of (process.env.PATH ?? '').split(';')) {
+    const directory = entry.trim().replace(/^"(.*)"$/, '$1');
+    if (directory) {
+      directories.push(directory);
+    }
+  }
+  const found = directories.map(directory => path.join(directory, CT_API_DLL)).find(filePath => fs.existsSync(filePath));
+  return (found && readDllArchitecture(found)) || 'x64';
+}
+
+/**
+ * Resolves the bundled OIBusCitectWindows helper binary able to load the CtApi.dll of this directory (or of the PATH): a
+ * 64-bit application can run the 32-bit helper, which is a process of its own. Overridable via
  * OIBUS_CITECT_WINDOWS_BINARY (used to run a custom build during development).
  *
  * When the calling application is itself bundled with `pkg` (or `@yao-pkg/pkg`), `__dirname`-relative paths resolve
@@ -63,16 +110,16 @@ const ARCH_FOLDERS: Partial<Record<NodeJS.Architecture, string>> = {
  * binary is then extracted first (see `extractFromPkgSnapshotIfNeeded`), into the folder named by OIBUS_CITECT_EXTRACT_DIR,
  * or else the local application data folder of the Windows account running the process.
  */
-export function resolveCitectBinaryPath(): string {
+export function resolveCitectBinaryPath(ctApiDirectory?: string): string {
   const override = process.env[BINARY_ENV_OVERRIDE];
   if (override) {
     return override;
   }
-  const archFolder = ARCH_FOLDERS[process.arch];
-  if (!archFolder) {
+  // Node.js has no 32-bit Windows release since v23, and Windows on ARM (arm64) is not supported
+  if (process.arch !== 'x64') {
     throw new Error(`Unsupported architecture for the Citect Windows helper: ${process.arch}`);
   }
-  const bundledPath = path.join(__dirname, '..', 'runtimes', archFolder, BINARY_NAME);
+  const bundledPath = path.join(__dirname, '..', 'runtimes', `win-${resolveArchitecture(ctApiDirectory)}`, BINARY_NAME);
   return extractFromPkgSnapshotIfNeeded(bundledPath, process.env[EXTRACT_DIR_ENV] || defaultExtractDir());
 }
 
@@ -222,9 +269,9 @@ export class CitectBridge {
   private nextRequestId = 1;
   private stderr = '';
 
-  /** `binaryPath`: by default, the bundled helper, resolved (extracted and checked again under pkg) before each spawn */
+  /** `resolveBinaryPath`: called before each spawn, so that the bundled helper is extracted and checked again under pkg */
   constructor(
-    private readonly binaryPath?: string,
+    private readonly resolveBinaryPath: () => string = resolveCitectBinaryPath,
     private readonly spawnFn: typeof spawn = spawn
   ) {}
 
@@ -304,7 +351,7 @@ export class CitectBridge {
       return;
     }
     this.stderr = '';
-    const child = this.spawnFn(this.binaryPath ?? resolveCitectBinaryPath(), [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = this.spawnFn(this.resolveBinaryPath(), [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.child = child;
 
     const splitter = new LineSplitter();
@@ -401,14 +448,15 @@ export class CitectBridge {
 
 // One per CtApi.dll: a process can only load one, and two servers may need different versions of it
 const sharedBridges = new Map<string, CitectBridge>();
-let bridgeFactory: () => CitectBridge = () => new CitectBridge();
+const defaultBridgeFactory = (ctApiDirectory?: string) => new CitectBridge(() => resolveCitectBinaryPath(ctApiDirectory));
+let bridgeFactory: (ctApiDirectory?: string) => CitectBridge = defaultBridgeFactory;
 
 /** The bridge of the connections using the CtApi.dll of this directory. To be given back with `releaseBridge()`. */
 export function acquireBridge(ctApiDirectory?: string): CitectBridge {
   const key = ctApiDirectory ? path.win32.normalize(ctApiDirectory).replace(/\\+$/, '').toLowerCase() : '';
   let bridge = sharedBridges.get(key);
   if (!bridge || bridge.retired) {
-    bridge = bridgeFactory();
+    bridge = bridgeFactory(ctApiDirectory);
     sharedBridges.set(key, bridge);
   }
   bridge.references++;
@@ -434,5 +482,5 @@ export function __resetSharedBridgesForTesting(factory?: () => CitectBridge): vo
     bridge.stop();
   }
   sharedBridges.clear();
-  bridgeFactory = factory ?? (() => new CitectBridge());
+  bridgeFactory = factory ?? defaultBridgeFactory;
 }

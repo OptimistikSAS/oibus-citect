@@ -49,8 +49,9 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "build:win-x64": "dotnet build CitectWindows.csproj -c Release -o runtimes/win-x64",
-    "build:runtimes": "npm run build:win-x64",
+    "build:win-x64": "dotnet build CitectWindows.csproj -c Release -p:PlatformTarget=x64 -o runtimes/win-x64",
+    "build:win-x86": "dotnet build CitectWindows.csproj -c Release -p:PlatformTarget=x86 -o runtimes/win-x86",
+    "build:runtimes": "npm run build:win-x64 && npm run build:win-x86",
     "build:fake-ctapi": "test\\fake-ctapi\\build.cmd",
     "typecheck": "tsc -p tsconfig.typecheck.json",
     "test": "node --import tsx --test src/**/*.spec.ts"

@@ -58,7 +58,7 @@ describe('toAlarmState', () => {
 describe('CitectConnection', () => {
   let lastChild: FakeChildProcess;
   let spawnMock: ReturnType<typeof mock.fn>;
-  const info = { ctApiPath: 'C:\\CtApi\\CtApi.dll', ctApiVersion: '8.20.0.0' };
+  const info = { ctApiPath: 'C:\\CtApi\\CtApi.dll', ctApiVersion: '8.20.0.0', architecture: 'x64' };
 
   const connect = async (options?: Parameters<typeof CitectConnection.connect>[0]) => {
     const connectPromise = CitectConnection.connect(options);
@@ -78,7 +78,7 @@ describe('CitectConnection', () => {
     });
     setPlatform('win32');
     __resetSharedBridgesForTesting(
-      () => new CitectBridge('binary.exe', spawnMock as unknown as ConstructorParameters<typeof CitectBridge>[1])
+      () => new CitectBridge(() => 'binary.exe', spawnMock as unknown as ConstructorParameters<typeof CitectBridge>[1])
     );
   });
 

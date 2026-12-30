@@ -4,9 +4,9 @@ This package is licensed under the Apache License 2.0 — see [LICENSE](LICENSE)
 
 ## Bundled third-party components: none
 
-The published Windows binary (`runtimes/win-x64/OIBusCitectWindows.exe`) is built from this repository's
-own source only (the `.cs` files at its root). It targets .NET Framework 4.8, which is part of Windows:
-no .NET runtime and no third-party library is embedded in it.
+The published Windows binaries (`OIBusCitectWindows.exe`, in `runtimes/win-x64` and `runtimes/win-x86`) are built from this
+repository's own source only (the `.cs` files at its root). They target .NET Framework 4.8, which is part of Windows:
+no .NET runtime and no third-party library is embedded in them.
 
 The `Microsoft.NETFramework.ReferenceAssemblies` NuGet package (MIT License, Copyright (c) .NET
 Foundation and Contributors) is used at build time only, to compile against .NET Framework 4.8. None

@@ -28,8 +28,9 @@ namespace OIBusCitectWindows
         private const int DefaultAlarmPeriodMs = 100;
 
         // The longest response sent, in bytes: a JavaScript string cannot hold much more (about 512 million characters), and
-        // the caller needs several times that memory to parse it
-        internal const int MaxResponseLength = 256_000_000;
+        // the caller needs several times that memory to parse it. A 32-bit process has 2 GB of memory at most, and needs
+        // about ten times the length of a response to build it.
+        internal static readonly int MaxResponseLength = IntPtr.Size == 8 ? 256_000_000 : 64_000_000;
 
         // How long the commands still running may take to end once stdin is closed
         private const int DrainTimeoutMs = 30_000;
@@ -271,7 +272,7 @@ namespace OIBusCitectWindows
             return new Dictionary<string, object>
             {
                 ["ok"] = true,
-                ["info"] = new Dictionary<string, object> { ["ctApiPath"] = api.DllPath, ["ctApiVersion"] = api.Version }
+                ["info"] = new Dictionary<string, object> { ["ctApiPath"] = api.DllPath, ["ctApiVersion"] = api.Version, ["architecture"] = CtApi.Architecture }
             };
         }
 

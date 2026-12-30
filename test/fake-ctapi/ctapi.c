@@ -14,7 +14,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef PLAIN_NAMES /* exported by the linker (see build.cmd): dllexport would add the decorated names */
+#define EXPORT
+#else
 #define EXPORT __declspec(dllexport)
+#endif
 #define CITECT_ERROR 0x10000000
 #define OBJECT_NOT_FOUND (CITECT_ERROR + 347)
 #define TAG_NOT_FOUND (CITECT_ERROR + 424)

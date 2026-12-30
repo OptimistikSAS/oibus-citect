@@ -33,4 +33,4 @@ yarn-error.log
 Thumbs.db
 
 # Fake CtApi.dll of the tests
-/test/fake-ctapi/bin-x86/
+/test/fake-ctapi/bin-x86*/
