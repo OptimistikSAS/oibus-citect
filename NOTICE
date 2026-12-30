@@ -1,0 +1,11 @@
+@oibus/citect
+Copyright (c) 2026 Optimistik SAS
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product is not affiliated with, sponsored by or endorsed by AVEVA Group Limited or its
+subsidiaries. AVEVA, Citect, CitectSCADA and Plant SCADA are trademarks of AVEVA Group Limited or
+its subsidiaries; they are used here only to describe what this product connects to.
+
+This product contains no AVEVA software. It loads, at runtime, the CtApi.dll provided on the machine
+by its owner, under the owner's own agreement with AVEVA. See README.md.

@@ -1,0 +1,3 @@
+* text=auto
+# A batch file with labels needs them
+*.cmd text eol=crlf
