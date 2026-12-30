@@ -1,6 +1,6 @@
 {
   "name": "@oibus/citect",
-  "version": "0.1.0",
+  "version": "1.0.0-beta.0",
   "description": "Windows-only Citect SCADA (AVEVA Plant SCADA) driver for OIBus. Spawns and multiplexes connections over a bundled .NET Framework helper via a stdio JSON protocol. Contains no AVEVA file: CtApi.dll is loaded at runtime from the machine. Not affiliated with or endorsed by AVEVA.",
   "license": "Apache-2.0",
   "author": "Optimistik SAS",
