@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FakeChildProcess } from '../test/fake-child-process';
-import { CitectBridge, extractFromPkgSnapshotIfNeeded, resolveCitectBinaryPath } from './bridge';
+import { CitectBridge, extractFromPkgSnapshotIfNeeded, resolveArchitecture, resolveCitectBinaryPath } from './bridge';
 
 const setPkg = (enabled: boolean) => {
   if (enabled) {
@@ -69,6 +69,73 @@ describe('resolveCitectBinaryPath', () => {
 });
 
 // Exercised against throwaway scratch folders (not the package's own `runtimes/` folder or the real temp folder).
+describe('resolveArchitecture', () => {
+  let directory: string;
+  const originalPath = process.env.PATH;
+  const originalSystemRoot = process.env.SystemRoot;
+
+  /** The start of a DLL: its DOS header, giving where its PE header is, whose first field is its machine type */
+  const writeDll = (folder: string, machine: number) => {
+    const content = Buffer.alloc(256);
+    content.write('MZ', 0, 'latin1');
+    content.writeUInt32LE(128, 0x3c);
+    content.write('PE\0\0', 128, 'latin1');
+    content.writeUInt16LE(machine, 132);
+    fs.mkdirSync(path.join(directory, folder), { recursive: true });
+    fs.writeFileSync(path.join(directory, folder, 'CtApi.dll'), content);
+    return path.join(directory, folder);
+  };
+
+  beforeEach(() => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'citect-architecture-test-'));
+    process.env.SystemRoot = path.join(directory, 'Windows');
+    process.env.PATH = '';
+  });
+
+  afterEach(() => {
+    process.env.PATH = originalPath;
+    process.env.SystemRoot = originalSystemRoot;
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('is the one of the CtApi.dll of the directory', () => {
+    assert.strictEqual(resolveArchitecture(writeDll('a', 0x8664)), 'x64');
+    assert.strictEqual(resolveArchitecture(writeDll('b', 0x14c)), 'x86');
+  });
+
+  it('is x64 when it cannot be known, for the helper to tell why', () => {
+    assert.strictEqual(resolveArchitecture(path.join(directory, 'missing')), 'x64');
+    assert.strictEqual(resolveArchitecture(writeDll('arm64', 0xaa64)), 'x64');
+    fs.writeFileSync(path.join(directory, 'CtApi.dll'), 'MZ');
+    assert.strictEqual(resolveArchitecture(directory), 'x64');
+    fs.writeFileSync(path.join(directory, 'CtApi.dll'), Buffer.alloc(256));
+    assert.strictEqual(resolveArchitecture(directory), 'x64');
+    assert.strictEqual(resolveArchitecture(), 'x64');
+  });
+
+  it('is the one of the first CtApi.dll of the PATH without directory', () => {
+    const x86 = writeDll('with space', 0x14c);
+    const x64 = writeDll('x64', 0x8664);
+    process.env.PATH = `;${path.join(directory, 'missing')};"${x86}";${x64}`;
+    assert.strictEqual(resolveArchitecture(), 'x86');
+    process.env.PATH = `${x64};${x86}`;
+    assert.strictEqual(resolveArchitecture(), 'x64');
+    writeDll('Windows/SysWOW64', 0x14c);
+    assert.strictEqual(resolveArchitecture(), 'x86', 'the system folders come first');
+  });
+
+  it('chooses the helper', () => {
+    const originalArch = process.arch;
+    Object.defineProperty(process, 'arch', { value: 'x64' });
+    try {
+      const helper = resolveCitectBinaryPath(writeDll('b', 0x14c));
+      assert.strictEqual(helper, path.join(__dirname, '..', 'runtimes', 'win-x86', 'OIBusCitectWindows.exe'));
+    } finally {
+      Object.defineProperty(process, 'arch', { value: originalArch });
+    }
+  });
+});
+
 describe('extractFromPkgSnapshotIfNeeded', () => {
   let scratchDir: string;
   let tmpDir: string;
@@ -216,7 +283,7 @@ describe('CitectBridge', () => {
       return lastChild as unknown as ReturnType<typeof import('node:child_process').spawn>;
     });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const createBridge = () => new CitectBridge('binary.exe', spawnMock as any);
+  const createBridge = () => new CitectBridge(() => 'binary.exe', spawnMock as any);
 
   beforeEach(() => {
     spawnMock = createSpawnMock();

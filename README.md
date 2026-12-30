@@ -32,10 +32,11 @@ On the machine running the package:
 - Windows x64 (`os: ["win32"]` in `package.json`: npm refuses to install it elsewhere), with .NET
   Framework 4.8, which is part of Windows 10 (1903 and later), Windows 11 and Windows Server 2022
   and later (installable on Windows Server 2016 and 2019).
-- The **64-bit `CtApi.dll`** and all the files that come with it, in one folder. They are in
+- **`CtApi.dll`**, 64-bit or 32-bit, and all the files that come with it, in one folder. The 64-bit ones are in
   `Extras\CtAPI\CtAPI.x64.Redist.zip` on the installation media of the recent versions, or in the `Bin (x64)` folder of
-  an installed Plant SCADA. Prefer the ones of the version of the server. The 32-bit DLL cannot be used.
-- The Microsoft Visual C++ 2015-2022 redistributable (x64), for the recent versions of `CtApi.dll`.
+  an installed Plant SCADA; the 32-bit ones in the `Bin` folder of an installed Citect. Prefer the ones of the version of
+  the server, and the 64-bit ones when there is a choice.
+- The Microsoft Visual C++ redistributable of the same architecture as `CtApi.dll` (2015-2022 for the recent versions).
 
 On the Citect side, to connect from another machine:
 
@@ -61,7 +62,7 @@ const connection = await CitectConnection.connect({
   ctApiDirectory: String.raw`C:\CtAPI`, // not set: CtApi.dll is looked for in the PATH
   connectionTimeout: 15_000
 });
-// connection.info: { ctApiPath: 'C:\\CtAPI\\CtApi.dll', ctApiVersion: '...' }
+// connection.info: { ctApiPath: 'C:\\CtAPI\\CtApi.dll', ctApiVersion: '...', architecture: 'x64' }
 
 const [flow] = await connection.readTrends(
   '2026-01-01T00:00:00.000Z',
@@ -80,6 +81,13 @@ await connection.disconnect();
 ```
 
 The connection is **read only** (`CT_OPEN_READ_ONLY`): it can neither write a tag nor run Cicode.
+
+### 64-bit and 32-bit `CtApi.dll`
+
+A 64-bit application can use both: `CtApi.dll` is loaded by the helper, which is a process of its own. The package holds a
+64-bit and a 32-bit helper, and starts the one of the architecture of the `CtApi.dll` found, which `connection.info` gives.
+There is nothing to set. A 32-bit helper has less memory, hence a lower limit on the size of a result (see
+[Errors](#errors)).
 
 ## Reading trends
 
@@ -126,7 +134,8 @@ as wildcard. The properties that this version of Citect does not have, or that a
 
 - A trend or an alarm that cannot be read has an `error` in its result; the others are still read. One without anything
   in the interval has no `error`, and an empty list.
-- The promise rejects when the whole request fails: timeout, lost connection, or a result larger than 256 MB. CtAPI gives
+- The promise rejects when the whole request fails: timeout, lost connection, or a result larger than 256 MB (64 MB
+  with a 32-bit `CtApi.dll`). CtAPI gives
   a Windows error code for a lost connection, and a Citect one when only the request is refused. After a lost
   connection, the next request connects again.
 - A search interrupted by an error is never taken for a complete one.
@@ -158,7 +167,7 @@ commands on different connection ids run concurrently. When stdin closes, the pr
 in-flight work before exiting, for 30 s at most.
 
 A process can only load one `CtApi.dll`: there is **one helper process per `ctApiDirectory`**, so that servers of different
-versions can be read with their own DLL. Each logical connection has its own CtAPI connection.
+versions or architectures can be read with their own DLL. Each logical connection has its own CtAPI connection.
 
 If the helper exits unexpectedly, every pending request is rejected with its exit code and the end of
 what it wrote to stderr.
@@ -176,12 +185,12 @@ which other users cannot write to. An extracted copy is only spawned once its SH
 
 The same care applies to `ctApiDirectory`: the DLLs of this folder run with the rights of the application.
 
-The consuming application still needs to tell `pkg` to embed the helper. Add the `runtimes/win-x64`
+The consuming application still needs to tell `pkg` to embed the helper. Add the `runtimes`
 folder to its `pkg.assets`:
 
 ```json
 "pkg": {
-  "assets": ["node_modules/@oibus/citect/runtimes/win-x64/**/*"]
+  "assets": ["node_modules/@oibus/citect/runtimes/**/*"]
 }
 ```
 
@@ -205,7 +214,7 @@ second: it is not the response yet. Samples are sent as `[timestamp, value, qual
 Responses:
 
 ```jsonc
-{"requestId":"1","ok":true,"info":{"ctApiPath":"C:\\CtAPI\\CtApi.dll","ctApiVersion":"..."}}
+{"requestId":"1","ok":true,"info":{"ctApiPath":"C:\\CtAPI\\CtApi.dll","ctApiVersion":"...","architecture":"x64"}}
 {"requestId":"2","results":[{"samples":[["2026-01-01T00:00:00.000Z",12.5,274]]}]}
 {"requestId":"3","results":[{"previous":["2025-12-31T22:10:00.000Z",17],"states":[["2026-01-01T00:12:00.000Z",9,"Pump 3"]]}]}
 {"requestId":"4","rows":[["FT101","Cluster1"]]}
@@ -224,14 +233,15 @@ Node/npm versions are pinned in `package.json`'s `devEngines` field.
 ```bash
 npm install                 # dev dependencies (typescript, tsx, @types/node)
 npm run build               # tsc -> dist
-npm run build:runtimes      # the helper, into runtimes/win-x64/ (what gets published)
+npm run build:runtimes      # the helpers, into runtimes/win-x64/ and runtimes/win-x86/ (what gets published)
 npm run build:fake-ctapi    # the fake CtApi.dll of the tests (needs the Visual C++ build tools)
 npm run typecheck           # everything, specs included
 npm test                    # unit tests, and the helper with the fake CtApi.dll once both are built
 ```
 
 The fake `CtApi.dll` (`test/fake-ctapi`) checks the queries sent, that every search is closed, and how each error is handled. It
-cannot tell how a real Citect behaves. Before each release, check on a real server:
+cannot tell how a real Citect behaves. The helper is tested with a 64-bit and a 32-bit one. Before each release, check on a
+real server:
 
 - the samples of a trend and the states of an alarm against what the Citect client shows, bad samples included;
 - that reading an interval without data, and an unknown tag, end as described in [Errors](#errors);

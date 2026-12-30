@@ -87,6 +87,9 @@ namespace OIBusCitectWindows
         private readonly CtFindClose findClose;
         private readonly CtGetProperty getProperty;
 
+        /// <summary>The architecture of this process, and so of the CtApi.dll it can load</summary>
+        public static string Architecture => IntPtr.Size == 8 ? "x64" : "x86";
+
         /// <summary>Full path of the DLL loaded</summary>
         public string DllPath { get; }
 
@@ -101,11 +104,7 @@ namespace OIBusCitectWindows
             getProperty = Bind<CtGetProperty>(module, "ctGetProperty");
 
             // Missing from the versions of Citect whose DLL needs no .NET assembly
-            var setManagedBinDirectory = GetProcAddress(module, "ctSetManagedBinDirectory");
-            if (setManagedBinDirectory != IntPtr.Zero)
-            {
-                Marshal.GetDelegateForFunctionPointer<CtSetManagedBinDirectory>(setManagedBinDirectory)(ToBytes(Path.GetDirectoryName(dllPath)));
-            }
+            TryBind<CtSetManagedBinDirectory>(module, "ctSetManagedBinDirectory")?.Invoke(ToBytes(Path.GetDirectoryName(dllPath)));
         }
 
         /// <summary>Loads the DLL from a directory holding it and the ones it needs, or from the PATH when none is given</summary>
@@ -160,11 +159,11 @@ namespace OIBusCitectWindows
             switch (code)
             {
                 case ErrorBadExeFormat:
-                    return new CtApiException($"{DllName} of {from} is not a 64-bit DLL: the 64-bit version is needed (CtApi.x64.Redist.zip, or the \"Bin (x64)\" folder)");
+                    return new CtApiException($"{DllName} of {from}, or a DLL it needs, is not a {Architecture} one: all the CtAPI files must come from the same version and architecture");
                 case ErrorModuleNotFound when string.IsNullOrEmpty(directory):
                     return new CtApiException($"{DllName}, or a DLL it needs, was not found in the PATH: set the CtAPI directory");
                 case ErrorModuleNotFound:
-                    return new CtApiException($"A DLL needed by {DllName} was not found in {from}: copy all the CtAPI files, and install the Microsoft Visual C++ redistributable (x64)");
+                    return new CtApiException($"A DLL needed by {DllName} was not found in {from}: copy all the CtAPI files, and install the Microsoft Visual C++ redistributable ({Architecture})");
                 default:
                     return new CtApiException($"{DllName} could not be loaded from {from}: {WindowsMessage(code)}");
             }
@@ -172,12 +171,18 @@ namespace OIBusCitectWindows
 
         private static T Bind<T>(IntPtr module, string name) where T : Delegate
         {
+            return TryBind<T>(module, name) ?? throw new CtApiException($"The installed {DllName} has no {name} function");
+        }
+
+        private static T TryBind<T>(IntPtr module, string name) where T : Delegate
+        {
             var address = GetProcAddress(module, name);
-            if (address == IntPtr.Zero)
+            if (address == IntPtr.Zero && IntPtr.Size == 4)
             {
-                throw new CtApiException($"The installed {DllName} has no {name} function");
+                // The name a 32-bit DLL may give to a stdcall function: with the size of its parameters, all of 4 bytes there
+                address = GetProcAddress(module, $"_{name}@{typeof(T).GetMethod("Invoke").GetParameters().Length * 4}");
             }
-            return Marshal.GetDelegateForFunctionPointer<T>(address);
+            return address == IntPtr.Zero ? null : Marshal.GetDelegateForFunctionPointer<T>(address);
         }
 
         /// <summary>File version of the DLL, empty when it has none</summary>

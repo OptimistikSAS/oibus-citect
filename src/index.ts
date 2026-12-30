@@ -11,7 +11,7 @@ import {
   releaseBridge
 } from './bridge';
 
-export type { CitectClientInfo } from './bridge';
+export type { CitectArchitecture, CitectClientInfo } from './bridge';
 
 /** How long the helper may take to close a connection, in ms: past it, what the connection was running is not waited for */
 const DISCONNECT_TIMEOUT = 10_000;
@@ -29,8 +29,8 @@ export interface CitectConnectOptions {
   user?: string;
   password?: string;
   /**
-   * Full path of the folder holding the 64-bit CtApi.dll and the files it needs. Not set or empty: CtApi.dll is looked for
-   * in the PATH.
+   * Full path of the folder holding CtApi.dll, 64-bit or 32-bit, and the files it needs. Not set or empty: CtApi.dll is
+   * looked for in the PATH.
    */
   ctApiDirectory?: string;
   /** Time to connect, in ms. Not set or 0: no timeout. */
@@ -287,7 +287,7 @@ export class CitectConnection {
    *
    * A trend that cannot be read has an `error` in its result while the others are still read. The promise only rejects when
    * the whole read failed (timeout, lost connection...); after a lost connection, the next request connects again. A result
-   * larger than 256 MB is refused.
+   * larger than 256 MB (64 MB with a 32-bit CtApi.dll) is refused.
    */
   async readTrends(
     startTime: string,
