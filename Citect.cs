@@ -41,8 +41,8 @@ namespace OIBusCitectWindows
         }
 
         /// <summary>
-        /// Gives up the connection while a call still runs on it. Nothing else may use it, not even ctClose: it ends with the
-        /// process.
+        /// Gives up the connection while a call still runs on it. Nothing else may use it, not even ctClose, until this call
+        /// ends (see CloseAbandoned): if it never does, the connection ends with the process.
         /// </summary>
         public void Abandon()
         {
@@ -51,7 +51,24 @@ namespace OIBusCitectWindows
 
         public void Close()
         {
-            if (abandoned || handle == IntPtr.Zero)
+            if (!abandoned)
+            {
+                CloseHandle();
+            }
+        }
+
+        /// <summary>
+        /// Closes the connection once the call it was given up for has ended, which may have opened it: it would otherwise hold a
+        /// licence of the server until the end of the process
+        /// </summary>
+        public void CloseAbandoned()
+        {
+            CloseHandle();
+        }
+
+        private void CloseHandle()
+        {
+            if (handle == IntPtr.Zero)
             {
                 return;
             }
@@ -79,6 +96,7 @@ namespace OIBusCitectWindows
         private const int ExactDataMode = 1;
         // Gives the start of the interval along with the period: raw samples are all returned, however many they are
         private const int RequestedSamples = 10;
+        private const string TagProperty = "TAG";
 
         private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
@@ -184,14 +202,19 @@ namespace OIBusCitectWindows
             return result;
         }
 
-        /// <summary>The records of a table, each as the list of the properties requested: null for the ones Citect does not know</summary>
+        /// <summary>
+        /// The records of a table, each as the list of the properties requested: null for the ones Citect does not know, except the
+        /// tag. Without it, a record could only be left out: the search fails instead.
+        /// </summary>
         public static List<object> ReadTable(CtApi api, IntPtr connection, string table, string filter, string cluster, List<string> properties, Operation operation)
         {
             var rows = new List<object>();
             api.Find(connection, table, filter, cluster, record =>
             {
                 operation.Step();
-                var row = properties.Select(property => api.GetOptionalProperty(record, property)).ToArray();
+                var row = properties
+                    .Select(property => property == TagProperty ? api.GetProperty(record, property) : api.GetOptionalProperty(record, property))
+                    .ToArray();
                 rows.Add(row);
                 operation.AddLength(row.Sum(value => 3 + (value?.Length ?? 4)));
             });
@@ -221,9 +244,10 @@ namespace OIBusCitectWindows
             return Epoch.AddSeconds(seconds).AddMilliseconds(milliseconds);
         }
 
+        /// <summary>The whole seconds since 1970, rounded down before it too: the milliseconds are given apart</summary>
         private static string ToSeconds(DateTime instant)
         {
-            return ((instant - Epoch).Ticks / TimeSpan.TicksPerSecond).ToString(CultureInfo.InvariantCulture);
+            return (instant.Ticks / TimeSpan.TicksPerSecond - Epoch.Ticks / TimeSpan.TicksPerSecond).ToString(CultureInfo.InvariantCulture);
         }
 
         /// <summary>A number, null when it is not a finite one</summary>

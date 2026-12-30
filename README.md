@@ -134,11 +134,13 @@ as wildcard. The properties that this version of Citect does not have, or that a
 
 - A trend or an alarm that cannot be read has an `error` in its result; the others are still read. One without anything
   in the interval has no `error`, and an empty list.
-- The promise rejects when the whole request fails: timeout, lost connection, or a result larger than 256 MB (64 MB
-  with a 32-bit `CtApi.dll`). CtAPI gives
-  a Windows error code for a lost connection, and a Citect one when only the request is refused. After a lost
-  connection, the next request connects again.
-- A search interrupted by an error is never taken for a complete one.
+- The promise rejects when the whole request fails: timeout, lost connection, or a result larger than 256 MB. With a
+  32-bit `CtApi.dll`, the limit is 64 MB for all the results read at the same time through it: the request going past it
+  is refused, unless its own result is smaller than 1 MB. CtAPI gives a Windows error code for a lost connection, and a
+  Citect one when only the request is refused. After a lost connection, the next request connects again.
+- A search interrupted by an error is never taken for a complete one. A property that cannot be read fails it too, unless
+  Citect says that it does not exist.
+- An interval whose end is not at least 1 ms after its start is refused: such a query was seen to crash `CtApi.dll`.
 
 ## Timeouts
 
@@ -154,7 +156,8 @@ Not set (or 0): no timeout. The driver itself waits 5 s more, for a helper that 
 A call that does not return cannot be interrupted: only the end of the process running it ends it. So
 when one is still running after a timeout, the driver **retires** the helper process: the other
 connections it holds keep working, new connections get a new process, and the old one is stopped with its
-last connection. After a timeout, disconnect the connection and open a new one.
+last connection. Should the call end after all, its connection to Citect is closed. After a timeout, disconnect the
+connection and open a new one.
 
 ## Architecture
 
@@ -246,7 +249,8 @@ real server:
 - the samples of a trend and the states of an alarm against what the Citect client shows, bad samples included;
 - that reading an interval without data, and an unknown tag, end as described in [Errors](#errors);
 - that the read goes on after a restart of the server;
-- the properties given by `findTrends()` and `findAlarms()`, and accented characters in them.
+- the properties given by `findTrends()` and `findAlarms()`, and accented characters in them. The ones this version of Citect
+  does not have must be left out, not fail the search.
 
 ## Release
 
