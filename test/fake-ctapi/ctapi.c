@@ -5,7 +5,8 @@
  * Every call that matters is appended to the file named by FAKE_CTAPI_LOG, so that the tests can check the queries sent, and
  * that every search and connection is closed.
  *
- * Servers (ctOpen): "refused" fails with the Windows error 233, "hang" does not answer for 20 s, any other one is opened.
+ * Servers (ctOpen): "refused" fails with the Windows error 233, "hang" does not answer for 20 s, "slow" is opened after 2 s, any
+ * other one at once.
  * Trends: see find_trend(). Alarms: see find_alarm(). Tables: Trend and DigAlm, the others are empty.
  */
 #define _CRT_SECURE_NO_WARNINGS
@@ -23,6 +24,8 @@
 #define OBJECT_NOT_FOUND (CITECT_ERROR + 347)
 #define TAG_NOT_FOUND (CITECT_ERROR + 424)
 #define PROPERTY_NOT_FOUND (CITECT_ERROR + 348)
+#define NO_SERVER_FOUND (CITECT_ERROR + 281)
+#define UNREADABLE "<unreadable>" /* the value of a property that exists, but fails with NO_SERVER_FOUND */
 #define MAX_FIELDS 8
 
 /* In a DLL of its own: CtApi.dll needs others, found next to it */
@@ -204,12 +207,38 @@ static void add_trend(Search *search, const char *cluster, const char *tag, cons
   add_field(record, "SAMPLEPER", "00:00:10");
 }
 
+/*
+ * Trend: FT101 and LONG in the cluster C1, FT201 in C2. Some filters give other trends: TAG=NOTAG one without the property,
+ * TAG=BADTAG and TAG=BADCOMMENT one whose property cannot be read, and TAG=BIG 40 of 1 MB.
+ */
 static DWORD find_table(Search *search, const char *table, const char *filter, const char *cluster) {
   BOOL first = !cluster || !*cluster || !strcmp(cluster, "C1");
   BOOL second = !cluster || !*cluster || !strcmp(cluster, "C2");
   if (!strcmp(table, "Trend")) {
     static char long_comment[6001];
     memset(long_comment, 'x', 6000);
+    if (!strcmp(filter, "TAG=NOTAG")) {
+      add_field(add_record(search), "CLUSTER", "C1");
+      return 0;
+    }
+    if (!strcmp(filter, "TAG=BADTAG")) {
+      add_trend(search, "C1", "FT101", "", "");
+      add_trend(search, "C1", UNREADABLE, "", "");
+      return 0;
+    }
+    if (!strcmp(filter, "TAG=BADCOMMENT")) {
+      add_trend(search, "C1", "FT101", UNREADABLE, "");
+      return 0;
+    }
+    if (!strcmp(filter, "TAG=BIG")) {
+      int i;
+      char *big_comment = malloc(1000001);
+      memset(big_comment, 'x', 1000000);
+      big_comment[1000000] = 0;
+      for (i = 0; i < 40; i++) add_trend(search, "C1", "BIG", big_comment, "");
+      free(big_comment);
+      return 0;
+    }
     if (first) add_trend(search, "C1", "FT101", "D\xE9" "bit pompe", "m\xB3/h"); /* "Débit pompe", "m³/h" */
     if (first && strcmp(filter, "TAG=FT*")) add_trend(search, "C1", "LONG", long_comment, "");
     if (second) add_trend(search, "C2", "FT201", "", "m\xB3/h");
@@ -240,6 +269,7 @@ EXPORT HANDLE WINAPI ctOpen(LPCSTR computer, LPCSTR user, LPCSTR password, DWORD
     return NULL;
   }
   if (computer && !strcmp(computer, "hang")) Sleep(20000);
+  if (computer && !strcmp(computer, "slow")) Sleep(2000);
   if (computer && !strcmp(computer, "refused")) {
     SetLastError(ERROR_PIPE_NOT_CONNECTED);
     return NULL;
@@ -281,6 +311,7 @@ EXPORT HANDLE WINAPI ctFindFirstEx(HANDLE handle, LPCSTR table, LPCSTR filter, L
 EXPORT BOOL WINAPI ctFindNext(HANDLE handle, HANDLE *object) {
   Search *search = handle;
   if (search->count == 200) Sleep(50); /* C1.SLOW */
+  if (search->count == 40) Sleep(20); /* TAG=BIG */
   if (search->position + 1 >= search->count) {
     SetLastError(search->end_error);
     return FALSE;
@@ -305,6 +336,10 @@ EXPORT BOOL WINAPI ctGetProperty(HANDLE object, LPCSTR name, void *data, DWORD l
   for (i = 0; i < record->count; i++) {
     if (!_stricmp(record->names[i], name)) {
       DWORD needed = (DWORD)strlen(record->values[i]) + 1;
+      if (!strcmp(record->values[i], UNREADABLE)) {
+        SetLastError(NO_SERVER_FOUND);
+        return FALSE;
+      }
       if (result_length) *result_length = needed;
       strncpy(data, record->values[i], length);
       if (needed <= length) return TRUE;

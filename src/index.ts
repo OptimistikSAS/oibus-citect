@@ -287,7 +287,7 @@ export class CitectConnection {
    *
    * A trend that cannot be read has an `error` in its result while the others are still read. The promise only rejects when
    * the whole read failed (timeout, lost connection...); after a lost connection, the next request connects again. A result
-   * larger than 256 MB (64 MB with a 32-bit CtApi.dll) is refused.
+   * larger than 256 MB is refused; with a 32-bit CtApi.dll, the ones read at the same time through it share a limit of 64 MB.
    */
   async readTrends(
     startTime: string,

@@ -267,11 +267,14 @@ namespace OIBusCitectWindows
             return ReadProperty(record, name, out var code) ?? throw Failure($"The {name} property could not be read", code);
         }
 
-        /// <summary>A property of a record that may not exist in this version of Citect: null then</summary>
+        /// <summary>
+        /// A property of a record that may not exist in this version of Citect: null then. Any other error is a failure, or what
+        /// could not be read would be taken for what does not exist.
+        /// </summary>
         public string GetOptionalProperty(IntPtr record, string name)
         {
             var value = ReadProperty(record, name, out var code);
-            if (value == null && code != 0 && !IsCitectError(code))
+            if (value == null && code != 0 && code != CitectErrorBase + PropertyNotFound)
             {
                 throw Failure($"The {name} property could not be read", code);
             }
@@ -306,6 +309,8 @@ namespace OIBusCitectWindows
         }
 
         private const int CitectErrorBase = 0x10000000;
+        private const int ObjectNotFound = 347;
+        private const int PropertyNotFound = 348;
 
         private static bool IsCitectError(int code)
         {
@@ -318,7 +323,7 @@ namespace OIBusCitectWindows
         /// </summary>
         private static bool IsNotFound(int code)
         {
-            return code == CitectErrorBase + 347 || code == ErrorNotFound || code == ErrorNoMoreFiles || code == ErrorNoMoreItems;
+            return code == CitectErrorBase + ObjectNotFound || code == ErrorNotFound || code == ErrorNoMoreFiles || code == ErrorNoMoreItems;
         }
 
         /// <summary>
@@ -356,6 +361,7 @@ namespace OIBusCitectWindows
                 case 289: return "name does not exist";
                 case 300: return "trend not found";
                 case 346: return "out of licence points";
+                case PropertyNotFound: return "property does not exist";
                 case 403: return "cluster not found";
                 case 416: return "no next cluster: the project has no such trend or alarm server";
                 case 424: return "tag not found";

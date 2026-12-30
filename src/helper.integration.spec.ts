@@ -48,6 +48,13 @@ for (const [architecture, ctApiDirectory, otherDirectory] of [
         calls().filter(call => call.startsWith('ctFindFirstEx') && !call.endsWith(' failed')).length
       );
 
+    const waitFor = async (condition: () => boolean) => {
+      for (const start = Date.now(); !condition(); ) {
+        assert.ok(Date.now() - start < 10_000, 'nothing happened for 10 s');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    };
+
     beforeEach(() => {
       directory = fs.mkdtempSync(path.join(os.tmpdir(), 'oibus-citect-test-'));
       process.env.FAKE_CTAPI_LOG = path.join(directory, 'calls.log');
@@ -83,6 +90,32 @@ for (const [architecture, ctApiDirectory, otherDirectory] of [
 
     it('gives up a connection that does not answer', async () => {
       await assert.rejects(connect({ server: 'hang', connectionTimeout: 500 }), { message: /^Connection timed out after 500 ms/ });
+    });
+
+    it('closes a connection opened after its timeout, while the others go on', async () => {
+      const other = await connect();
+      await assert.rejects(connect({ server: 'slow', connectionTimeout: 500 }), { message: /^Connection timed out after 500 ms/ });
+      assert.strictEqual(count('ctClose'), 0);
+      await waitFor(() => count('ctClose') === 1);
+      assert.strictEqual((await other.readTrends(START, END, [FT101]))[0].samples.length, 7);
+    });
+
+    it('closes a lost connection opened again after the timeout of a read', async () => {
+      await connect();
+      const connection = await connect({ server: 'slow' });
+      await assert.rejects(connection.readTrends(START, END, [{ tag: 'LOST', cluster: 'C1' }]), { message: /Windows error 109/ });
+      assert.deepStrictEqual([count('ctOpen'), count('ctClose')], [2, 1]);
+      await assert.rejects(connection.readTrends(START, END, [FT101], { timeout: 100 }), { message: /^Read timed out after 100 ms/ });
+      await waitFor(() => count('ctClose') === 2);
+      assert.strictEqual(count('ctOpen'), 3);
+      await assert.rejects(connection.readTrends(START, END, [FT101]), { message: /open a new connection$/ });
+    });
+
+    it('shares its CtApi.dll between the connections, however its directory is written', async () => {
+      await connect();
+      const { info } = await connect({ ctApiDirectory: `${ctApiDirectory.toUpperCase().replaceAll('\\', '/')}//` });
+      assert.strictEqual(info.ctApiPath.toLowerCase(), path.join(ctApiDirectory, 'CtApi.dll').toLowerCase());
+      assert.deepStrictEqual([count('ctSetManagedBinDirectory'), count('ctOpen')], [1, 2]);
     });
 
     it('explains a CtApi.dll that cannot be loaded', async () => {
@@ -176,8 +209,21 @@ for (const [architecture, ctApiDirectory, otherDirectory] of [
 
     it('refuses an interval that does not end after its start', async () => {
       const connection = await connect();
-      await assert.rejects(connection.readTrends(END, END, [FT101]), { message: 'The end of the interval must be after its start' });
+      const alarm = { tag: 'LSH101', cluster: 'C1', database: 'DigAlm' } as const;
+      const refused = { message: 'The end of the interval must be at least 1 ms after its start' };
+      await assert.rejects(connection.readTrends(END, END, [FT101]), refused);
+      await assert.rejects(connection.readAlarms(END, START, [alarm]), refused);
+      // The same instant once sent, in whole milliseconds
+      await assert.rejects(connection.readAlarms('2026-01-01T00:00:00.0001Z', '2026-01-01T00:00:00.0009Z', [alarm]), refused);
       assert.strictEqual(count('ctFindFirstEx'), 0);
+    });
+
+    it('sends different instants for the start and the end around 1970', async () => {
+      const connection = await connect();
+      await connection.readAlarms('1969-12-31T23:59:59.500Z', '1970-01-01T00:00:00.500Z', [
+        { tag: 'QUIET', cluster: 'C1', database: 'DigAlm' }
+      ]);
+      assert.ok(calls().includes('ctFindFirstEx ALMQUERY,DigAlm,C1.QUIET,-1,500,0,500,0.1||NULL failed'));
     });
 
     it('stops a read that times out between two calls, and keeps the connection', async () => {
@@ -248,6 +294,35 @@ for (const [architecture, ctApiDirectory, otherDirectory] of [
       assert.deepStrictEqual(await connection.findAlarms(), [
         { tag: 'LSH101', cluster: 'C1', name: 'LSH 101', description: 'Tank level high', category: '3', database: 'DigAlm' }
       ]);
+      assertSearchesClosed();
+    });
+
+    it('fails a search whose properties cannot be read, instead of leaving them out', async () => {
+      const connection = await connect();
+      await assert.rejects(connection.findTrends({ filter: 'TAG=BADTAG' }), {
+        message: /^The TAG property could not be read: Citect error 281 /
+      });
+      await assert.rejects(connection.findTrends({ filter: 'TAG=BADCOMMENT' }), {
+        message: /^The COMMENT property could not be read: Citect error 281 /
+      });
+      await assert.rejects(connection.findTrends({ filter: 'TAG=NOTAG' }), {
+        message: 'The TAG property could not be read: Citect error 348 (property does not exist)'
+      });
+      assertSearchesClosed();
+    });
+
+    it('limits the size of the results read at the same time by a 32-bit helper', async () => {
+      const readers = [await connect(), await connect()];
+      const results = await Promise.allSettled(readers.map(reader => reader.findTrends({ filter: 'TAG=BIG' })));
+      const errors = results.flatMap(result => (result.status === 'rejected' ? [(result.reason as Error).message] : []));
+      assert.deepStrictEqual(
+        errors,
+        architecture === 'x86' ? ['The results read at the same time are larger than 64 MB: read less data at once, or later'] : []
+      );
+      // What was read before no longer counts
+      for (const reader of readers) {
+        assert.strictEqual((await reader.findTrends({ filter: 'TAG=BIG' })).length, 40);
+      }
       assertSearchesClosed();
     });
   });

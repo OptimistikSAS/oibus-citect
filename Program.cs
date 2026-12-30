@@ -32,6 +32,10 @@ namespace OIBusCitectWindows
         // about ten times the length of a response to build it.
         internal static readonly int MaxResponseLength = IntPtr.Size == 8 ? 256_000_000 : 64_000_000;
 
+        // The longest responses built at the same time, all connections together: a 32-bit process has no room for several of the
+        // longest ones
+        internal static readonly long MaxTotalLength = IntPtr.Size == 8 ? long.MaxValue : MaxResponseLength;
+
         // How long the commands still running may take to end once stdin is closed
         private const int DrainTimeoutMs = 30_000;
 
@@ -140,7 +144,19 @@ namespace OIBusCitectWindows
 
         private static void ProcessRequest(Dictionary<string, object> request, string requestId, Operation operation)
         {
-            Dictionary<string, object> response;
+            try
+            {
+                var response = RunCommand(request, operation);
+                WriteLine(operation.KeepReporting(() => ToLine(response, requestId)));
+            }
+            finally
+            {
+                operation.ReleaseLength();
+            }
+        }
+
+        private static Dictionary<string, object> RunCommand(Dictionary<string, object> request, Operation operation)
+        {
             try
             {
                 operation.Step();
@@ -149,35 +165,28 @@ namespace OIBusCitectWindows
                 switch (command)
                 {
                     case "connect":
-                        response = HandleConnect(id, request);
-                        break;
+                        return HandleConnect(id, request);
                     case "readTrends":
-                        response = HandleReadTrends(id, request, operation);
-                        break;
+                        return HandleReadTrends(id, request, operation);
                     case "readAlarms":
-                        response = HandleReadAlarms(id, request, operation);
-                        break;
+                        return HandleReadAlarms(id, request, operation);
                     case "find":
-                        response = HandleFind(id, request, operation);
-                        break;
+                        return HandleFind(id, request, operation);
                     case "disconnect":
                         Disconnect(id);
-                        response = new Dictionary<string, object> { ["ok"] = true };
-                        break;
+                        return new Dictionary<string, object> { ["ok"] = true };
                     default:
-                        response = new Dictionary<string, object> { ["error"] = $"Unknown command '{command}'" };
-                        break;
+                        return new Dictionary<string, object> { ["error"] = $"Unknown command '{command}'" };
                 }
             }
             catch (Exception ex)
             {
-                response = Failure(ex);
+                return Failure(ex);
             }
             finally
             {
                 PendingOperations.TryRemove(operation, out _);
             }
-            WriteLine(operation.KeepReporting(() => ToLine(response, requestId)));
         }
 
         private static void WriteResponse(Dictionary<string, object> response, string requestId)
@@ -248,10 +257,11 @@ namespace OIBusCitectWindows
             var timeout = GetMilliseconds(request, "connectionTimeout");
             if (!Sessions.TryGetValue(id, out var session))
             {
-                session = WithTimeout(
+                Session opening = null;
+                Sessions[id] = WithTimeout(
                     () =>
                     {
-                        var opening = new Session(
+                        opening = new Session(
                             LoadApi(GetString(request, "ctApiDirectory")),
                             NullIfEmpty(GetString(request, "server")),
                             NullIfEmpty(GetString(request, "user")),
@@ -261,9 +271,10 @@ namespace OIBusCitectWindows
                         return opening;
                     },
                     timeout,
-                    $"Connection timed out after {timeout} ms"
+                    $"Connection timed out after {timeout} ms",
+                    null,
+                    () => opening?.Close()
                 );
-                Sessions[id] = session;
             }
             else
             {
@@ -287,14 +298,20 @@ namespace OIBusCitectWindows
                 if (api == null)
                 {
                     api = CtApi.Load(directory);
-                    apiDirectory = directory ?? "";
+                    apiDirectory = NormalizeDirectory(directory);
                 }
-                else if (!string.Equals(apiDirectory, directory ?? "", StringComparison.OrdinalIgnoreCase))
+                else if (!string.Equals(apiDirectory, NormalizeDirectory(directory), StringComparison.OrdinalIgnoreCase))
                 {
                     throw new CtApiException($"CtApi.dll was already loaded from {api.DllPath}");
                 }
                 return api;
             }
+        }
+
+        /// <summary>The same text for every way to write a directory, as acquireBridge() does in src/bridge.ts</summary>
+        private static string NormalizeDirectory(string directory)
+        {
+            return string.IsNullOrEmpty(directory) ? "" : Path.GetFullPath(directory).TrimEnd('\\');
         }
 
         private static void Disconnect(string id)
@@ -307,13 +324,13 @@ namespace OIBusCitectWindows
 
         /// <summary>
         /// Runs a command on an open connection. A lost connection is closed, for the next command to open it again, and one
-        /// whose call never ended is given up.
+        /// whose call is still running is given up: it is closed should this call end.
         /// </summary>
         private static T UseSession<T>(Session session, Func<IntPtr, T> command, int timeout, string timeoutMessage, Operation operation)
         {
             try
             {
-                return WithTimeout(() => command(session.EnsureOpen()), timeout, timeoutMessage, operation);
+                return WithTimeout(() => command(session.EnsureOpen()), timeout, timeoutMessage, operation, session.CloseAbandoned);
             }
             catch (CtApiException ex) when (ex.ConnectionLost)
             {
@@ -345,10 +362,10 @@ namespace OIBusCitectWindows
             }
             var startTime = GetInstant(request, "startTime");
             var endTime = GetInstant(request, "endTime");
-            if (endTime <= startTime)
+            if (endTime.Ticks / TimeSpan.TicksPerMillisecond <= startTime.Ticks / TimeSpan.TicksPerMillisecond)
             {
-                // Such a query was seen to crash the client DLL
-                throw new CommandFailedException("The end of the interval must be after its start");
+                // Such a query was seen to crash the client DLL. Compared as they are sent: in whole milliseconds.
+                throw new CommandFailedException("The end of the interval must be at least 1 ms after its start");
             }
             var tags = GetObjects(request, key);
             var timeout = GetMilliseconds(request, "timeout");
@@ -453,9 +470,10 @@ namespace OIBusCitectWindows
         /// <summary>
         /// Runs an action for a limited time. A CtAPI call cannot be interrupted: past the timeout, the operation (if any)
         /// is told to stop before its next call. When it does not within a second, it is abandoned: it goes on in the
-        /// background, its result dropped, and the caller is told (see CommandTimeoutException).
+        /// background, its result dropped, and the caller is told (see CommandTimeoutException). Should it end after all,
+        /// `afterAbandoned` closes what it leaves open.
         /// </summary>
-        private static T WithTimeout<T>(Func<T> action, int timeoutMs, string timeoutMessage, Operation operation = null)
+        private static T WithTimeout<T>(Func<T> action, int timeoutMs, string timeoutMessage, Operation operation, Action afterAbandoned)
         {
             if (timeoutMs <= 0)
             {
@@ -468,7 +486,18 @@ namespace OIBusCitectWindows
                 {
                     operation?.Stop();
                     var ended = Task.WaitAny(new Task[] { task }, operation == null ? 0 : StopTimeoutMs) >= 0;
-                    task.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                    task.ContinueWith(
+                        t =>
+                        {
+                            // Read, or .NET would report it as unobserved
+                            _ = t.Exception;
+                            if (!ended)
+                            {
+                                afterAbandoned();
+                            }
+                        },
+                        TaskScheduler.Default
+                    );
                     throw new CommandTimeoutException(timeoutMessage, !ended);
                 }
                 return task.Result;
